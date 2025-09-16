@@ -1,0 +1,228 @@
+; ==========================================================
+; rc4Init(Rc4Context* ctx, const unsigned char* key, unsigned long length)
+; Initializes RC4 state: sets up i/j indices and permutes S-box with key
+; ==========================================================
+rc4Init(Rc4Context*, unsigned char const*, unsigned long):
+        push    rbp
+        mov     rbp, rsp
+        mov     QWORD PTR [rbp-24], rdi        ; save ctx pointer
+        mov     QWORD PTR [rbp-32], rsi        ; save key pointer
+        mov     QWORD PTR [rbp-40], rdx        ; save key length
+
+        ; ctx->i = 0
+        mov     rax, QWORD PTR [rbp-24]
+        mov     DWORD PTR [rax], 0
+
+        ; ctx->j = 0
+        mov     rax, QWORD PTR [rbp-24]
+        mov     DWORD PTR [rax+4], 0
+
+        ; i = 0 (loop counter)
+        mov     DWORD PTR [rbp-4], 0
+        jmp     .L2
+
+; -------------------------------
+; First loop: Initialize S-box with identity permutation
+; S[i] = i, for i = 0..255
+; -------------------------------
+.L3:
+        mov     eax, DWORD PTR [rbp-4]         ; eax = i
+        mov     ecx, eax                       ; ecx = i
+        mov     rdx, QWORD PTR [rbp-24]        ; rdx = ctx
+        mov     eax, DWORD PTR [rbp-4]
+        mov     BYTE PTR [rdx+8+rax], cl       ; ctx->s[i] = i
+        add     DWORD PTR [rbp-4], 1           ; i++
+.L2:
+        cmp     DWORD PTR [rbp-4], 255         ; while (i <= 255)
+        jbe     .L3
+
+        ; i = 0, j = 0 for KSA loop
+        mov     DWORD PTR [rbp-4], 0
+        mov     DWORD PTR [rbp-8], 0
+        jmp     .L4
+
+; -------------------------------
+; Second loop: Key Scheduling Algorithm (KSA)
+; Mix key into S-box by swapping values
+; -------------------------------
+.L5:
+        ; edx = S[i]
+        mov     rdx, QWORD PTR [rbp-24]
+        mov     eax, DWORD PTR [rbp-4]
+        movzx   eax, BYTE PTR [rdx+8+rax]
+        movzx   edx, al
+
+        ; ecx = j + S[i]
+        mov     eax, DWORD PTR [rbp-8]
+        lea     ecx, [rdx+rax]
+
+        ; compute key[i % length]
+        mov     eax, DWORD PTR [rbp-4]         ; eax = i
+        mov     edx, 0
+        div     QWORD PTR [rbp-40]             ; divide i / length -> remainder in edx
+        mov     rax, QWORD PTR [rbp-32]        ; rax = key pointer
+        add     rax, rdx                       ; rax = key + (i % length)
+        movzx   eax, BYTE PTR [rax]            ; eax = key[i % length]
+
+        ; j = (j + S[i] + key[i % length]) & 0xFF
+        movzx   eax, al
+        add     eax, ecx
+        and     eax, 255
+        mov     DWORD PTR [rbp-8], eax         ; update j
+
+        ; --- swap S[i] and S[j] ---
+        mov     rdx, QWORD PTR [rbp-24]
+        mov     eax, DWORD PTR [rbp-4]
+        movzx   eax, BYTE PTR [rdx+8+rax]
+        mov     BYTE PTR [rbp-9], al           ; temp = S[i]
+
+        mov     rdx, QWORD PTR [rbp-24]
+        mov     eax, DWORD PTR [rbp-8]
+        movzx   ecx, BYTE PTR [rdx+8+rax]
+        mov     rdx, QWORD PTR [rbp-24]
+        mov     eax, DWORD PTR [rbp-4]
+        mov     BYTE PTR [rdx+8+rax], cl       ; S[i] = S[j]
+
+        mov     rdx, QWORD PTR [rbp-24]
+        mov     eax, DWORD PTR [rbp-8]
+        movzx   ecx, BYTE PTR [rbp-9]
+        mov     BYTE PTR [rdx+8+rax], cl       ; S[j] = temp
+
+        ; i++
+        add     DWORD PTR [rbp-4], 1
+.L4:
+        cmp     DWORD PTR [rbp-4], 255         ; while (i <= 255)
+        jbe     .L5
+
+        nop
+        nop
+        pop     rbp
+        ret
+
+; ==========================================================
+; rc4Cipher(Rc4Context* ctx, const unsigned char* input,
+;           unsigned char* output, unsigned long length)
+; Generates RC4 keystream and XORs with input to produce output
+; ==========================================================
+rc4Cipher(Rc4Context*, unsigned char const*, unsigned char*, unsigned long):
+        push    rbp
+        mov     rbp, rsp
+        mov     QWORD PTR [rbp-40], rdi        ; save ctx pointer
+        mov     QWORD PTR [rbp-48], rsi        ; save input pointer
+        mov     QWORD PTR [rbp-56], rdx        ; save output pointer
+        mov     QWORD PTR [rbp-64], rcx        ; save length
+
+        ; load i = ctx->i
+        mov     rax, QWORD PTR [rbp-40]
+        mov     eax, DWORD PTR [rax]
+        mov     DWORD PTR [rbp-4], eax
+
+        ; load j = ctx->j
+        mov     rax, QWORD PTR [rbp-40]
+        mov     eax, DWORD PTR [rax+4]
+        mov     DWORD PTR [rbp-8], eax
+
+        ; s = ctx->s (address of permutation array)
+        mov     rax, QWORD PTR [rbp-40]
+        add     rax, 8
+        mov     QWORD PTR [rbp-16], rax
+        jmp     .L7
+
+; -------------------------------
+; Main loop: PRGA (Pseudo-Random Generation Algorithm)
+; Generates keystream and XORs with input
+; -------------------------------
+.L9:
+        ; i = (i + 1) & 0xFF
+        mov     eax, DWORD PTR [rbp-4]
+        add     eax, 1
+        and     eax, 255
+        mov     DWORD PTR [rbp-4], eax
+
+        ; j = (j + S[i]) & 0xFF
+        mov     edx, DWORD PTR [rbp-4]
+        mov     rax, QWORD PTR [rbp-16]
+        add     rax, rdx
+        movzx   eax, BYTE PTR [rax]
+        movzx   edx, al
+        mov     eax, DWORD PTR [rbp-8]
+        add     eax, edx
+        and     eax, 255
+        mov     DWORD PTR [rbp-8], eax
+
+        ; --- swap S[i] and S[j] ---
+        mov     edx, DWORD PTR [rbp-4]
+        mov     rax, QWORD PTR [rbp-16]
+        add     rax, rdx
+        movzx   eax, BYTE PTR [rax]
+        mov     BYTE PTR [rbp-17], al          ; temp = S[i]
+
+        mov     edx, DWORD PTR [rbp-8]
+        mov     rax, QWORD PTR [rbp-16]
+        add     rax, rdx
+        mov     ecx, DWORD PTR [rbp-4]
+        mov     rdx, QWORD PTR [rbp-16]
+        add     rdx, rcx
+        movzx   eax, BYTE PTR [rax]
+        mov     BYTE PTR [rdx], al             ; S[i] = S[j]
+
+        mov     edx, DWORD PTR [rbp-8]
+        mov     rax, QWORD PTR [rbp-16]
+        add     rdx, rax
+        movzx   eax, BYTE PTR [rbp-17]
+        mov     BYTE PTR [rdx], al             ; S[j] = temp
+
+        ; if input != NULL && output != NULL
+        cmp     QWORD PTR [rbp-48], 0
+        je      .L8
+        cmp     QWORD PTR [rbp-56], 0
+        je      .L8
+
+        ; keystream = S[(S[i] + S[j]) & 0xFF]
+        mov     rax, QWORD PTR [rbp-48]        ; load input
+        movzx   ecx, BYTE PTR [rax]            ; ecx = *input
+
+        mov     edx, DWORD PTR [rbp-4]         ; edx = i
+        mov     rax, QWORD PTR [rbp-16]
+        add     rax, rdx
+        movzx   esi, BYTE PTR [rax]            ; esi = S[i]
+
+        mov     edx, DWORD PTR [rbp-8]         ; edx = j
+        mov     rax, QWORD PTR [rbp-16]
+        add     rax, rdx
+        movzx   eax, BYTE PTR [rax]            ; eax = S[j]
+        add     eax, esi
+        movzx   edx, al                        ; index = (S[i] + S[j]) & 0xFF
+
+        mov     rax, QWORD PTR [rbp-16]
+        add     rax, rdx
+        movzx   eax, BYTE PTR [rax]            ; keystream byte
+
+        ; XOR keystream with input -> output
+        xor     ecx, eax
+        mov     edx, ecx
+        mov     rax, QWORD PTR [rbp-56]
+        mov     BYTE PTR [rax], dl
+
+        ; advance input/output pointers
+        add     QWORD PTR [rbp-48], 1
+        add     QWORD PTR [rbp-56], 1
+.L8:
+        sub     QWORD PTR [rbp-64], 1          ; length--
+.L7:
+        cmp     QWORD PTR [rbp-64], 0
+        jne     .L9
+
+        ; save i back into ctx->i
+        mov     rax, QWORD PTR [rbp-40]
+        mov     edx, DWORD PTR [rbp-4]
+        mov     DWORD PTR [rax], edx
+
+        ; save j back into ctx->j
+        mov     rax, QWORD PTR [rbp-40]
+        mov     edx, DWORD PTR [rbp-8]
+        mov     DWORD PTR [rax+4], edx
+
+        nop
+        pop     rbp
+        ret
